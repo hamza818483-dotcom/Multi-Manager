@@ -174,20 +174,11 @@ public class AccountActivity extends Activity {
 
         web = WebViews.warm(this, segment, account);
         if (Accounts.SEG_CLAUDE.equals(segment)) {
-            // Claude login: just Google login. Ei button claude.ai login page
-            // khule dey, sekhane "Continue with Google" theke Gmail choose.
-            Button googleBtn = new Button(this);
-            googleBtn.setText("Continue with Google");
-            googleBtn.setTextSize(15);
-            googleBtn.setAllCaps(false);
-            googleBtn.setTypeface(Typeface.DEFAULT_BOLD);
-            googleBtn.setTextColor(Color.parseColor("#0F172A"));
-            googleBtn.setBackground(bordered("#FFFFFF", "#E2E8F0", 24));
-            googleBtn.setOnClickListener(v -> showGmailList());
-            LinearLayout.LayoutParams glp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, dp(48));
-            glp.setMargins(dp(12), dp(8), dp(12), dp(4));
-            root.addView(googleBtn, glp);
+            // Screen e sudhu Claude page er nijer ekta "Continue with Google"
+            // button thakbe (native duplicate button nai). Oi button tap
+            // WebViews er JS hook intercept kore AndroidGmail.choose() dake,
+            // tokhon phone er saved Gmail list ashe.
+            web.addJavascriptInterface(new GmailBridge(), "AndroidGmail");
         }
         root.addView(web, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
@@ -229,6 +220,12 @@ public class AccountActivity extends Activity {
         Button reload = menuBtn("Reload", false, false);
         reload.setOnClickListener(v -> { closeDrawers(); web.reload(); });
         leftDrawer.addView(reload);
+        if (Accounts.SEG_CLAUDE.equals(segment)) {
+            // Fallback sudhu drawer er vitore, main screen e duplicate na.
+            Button google = menuBtn("Continue with Google", false, false);
+            google.setOnClickListener(v -> { closeDrawers(); showGmailList(); });
+            leftDrawer.addView(google);
+        }
         Button dash = menuBtn("‹  Dashboard", false, false);
         dash.setOnClickListener(v -> finish());
         leftDrawer.addView(dash);
@@ -341,7 +338,7 @@ public class AccountActivity extends Activity {
                             requestPermissions(new String[]{
                                     android.Manifest.permission.GET_ACCOUNTS}, REQ_ACCOUNTS))
                     .setNegativeButton("Na, normal login", (d, w) ->
-                            web.loadUrl(WebViews.CLAUDE_LOGIN))
+                            proceedToGoogle(null))
                     .show();
             return;
         }
@@ -373,17 +370,42 @@ public class AccountActivity extends Activity {
                     null, null, new String[]{"com.google"}, null, null, null, null);
             startActivityForResult(pick, REQ_CHOOSE_ACCOUNT);
         } catch (Exception e) {
-            web.loadUrl(WebViews.CLAUDE_LOGIN);
+            proceedToGoogle(null);
         }
     }
 
+    // Gmail choose er por abar tap na: chosen Gmail pending rekhe Claude
+    // page er Continue button auto-click hoy, ar accounts.google.com
+    // navigation e WebViews login_hint=<chosen Gmail> append kore dey,
+    // tai Google page e email prefilled thake, faka ashe na.
     private void openClaudeWithHint(String email) {
-        String url = WebViews.CLAUDE_LOGIN + "?login_hint="
-                + android.net.Uri.encode(email);
-        web.loadUrl(url);
         android.widget.Toast.makeText(this,
-                email + " choose kora hoyeche, Continue with Google tap koro",
-                android.widget.Toast.LENGTH_LONG).show();
+                email + " diye login hocche…",
+                android.widget.Toast.LENGTH_SHORT).show();
+        proceedToGoogle(email);
+    }
+
+    private void proceedToGoogle(String email) {
+        WebViews.pendingGmail = email;
+        web.evaluateJavascript(WebViews.PROCEED_JS, value -> {
+            if (value == null || !value.contains("clicked")) {
+                // Login page e nai / button ekhono render hoy nai:
+                // login page khulle WebViews nije auto-click korbe.
+                WebViews.autoProceedGoogle = true;
+                web.loadUrl(WebViews.CLAUDE_LOGIN);
+            }
+        });
+    }
+
+    // Claude web page er "Continue with Google" tap ekhane ashe.
+    public class GmailBridge {
+        @android.webkit.JavascriptInterface
+        public void choose() {
+            runOnUiThread(() -> {
+                String url = web != null ? web.getUrl() : null;
+                if (url != null && url.contains("claude.ai")) showGmailList();
+            });
+        }
     }
 
     @Override public void onRequestPermissionsResult(int req, String[] perms, int[] results) {
@@ -393,7 +415,7 @@ public class AccountActivity extends Activity {
                     && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED) {
                 openGmailList();
             } else {
-                web.loadUrl(WebViews.CLAUDE_LOGIN);
+                proceedToGoogle(null);
             }
         }
     }
@@ -418,7 +440,7 @@ public class AccountActivity extends Activity {
                     ? data.getStringExtra(android.accounts.AccountManager.KEY_ACCOUNT_NAME)
                     : null;
             if (email != null && email.contains("@")) openClaudeWithHint(email);
-            else web.loadUrl(WebViews.CLAUDE_LOGIN);
+            // Cancel hole login page ei thakbe, abar tap kora jabe.
             return;
         }
         WebViews.onFileResult(req, res, data);
