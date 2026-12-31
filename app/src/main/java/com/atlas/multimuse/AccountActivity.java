@@ -183,7 +183,7 @@ public class AccountActivity extends Activity {
             googleBtn.setTypeface(Typeface.DEFAULT_BOLD);
             googleBtn.setTextColor(Color.parseColor("#0F172A"));
             googleBtn.setBackground(bordered("#FFFFFF", "#E2E8F0", 24));
-            googleBtn.setOnClickListener(v -> web.loadUrl(WebViews.CLAUDE_LOGIN));
+            googleBtn.setOnClickListener(v -> showGmailList());
             LinearLayout.LayoutParams glp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, dp(48));
             glp.setMargins(dp(12), dp(8), dp(12), dp(4));
@@ -326,6 +326,78 @@ public class AccountActivity extends Activity {
                 .show();
     }
 
+    private static final int REQ_ACCOUNTS = 4711;
+    private static final int REQ_CHOOSE_ACCOUNT = 4712;
+
+    // Continue with Google: phone er saved Gmail list. List sudhu phone ei
+    // dekhano hoy, kothao save/send hoy na.
+    private void showGmailList() {
+        if (checkSelfPermission(android.Manifest.permission.GET_ACCOUNTS)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            new AlertDialog.Builder(this)
+                    .setTitle("Gmail list dekhte access lagbe")
+                    .setMessage("Phone e saved Gmail account gula list e dekhate Contacts/Accounts access (GET_ACCOUNTS) lagbe. List sudhu ei phone ei dekhano hobe, kothao pathano hobe na.")
+                    .setPositiveButton("Access dao", (d, w) ->
+                            requestPermissions(new String[]{
+                                    android.Manifest.permission.GET_ACCOUNTS}, REQ_ACCOUNTS))
+                    .setNegativeButton("Na, normal login", (d, w) ->
+                            web.loadUrl(WebViews.CLAUDE_LOGIN))
+                    .show();
+            return;
+        }
+        openGmailList();
+    }
+
+    private void openGmailList() {
+        try {
+            android.accounts.Account[] accs = android.accounts.AccountManager
+                    .get(this).getAccountsByType("com.google");
+            java.util.List<String> emails = new java.util.ArrayList<>();
+            for (android.accounts.Account a : accs) {
+                if (a.name != null && a.name.contains("@") && !emails.contains(a.name))
+                    emails.add(a.name);
+            }
+            if (!emails.isEmpty()) {
+                String[] items = emails.toArray(new String[0]);
+                new AlertDialog.Builder(this)
+                        .setTitle("Gmail choose koro")
+                        .setItems(items, (d, which) -> openClaudeWithHint(items[which]))
+                        .setNegativeButton("Cancel", null)
+                        .show();
+                return;
+            }
+        } catch (Exception ignored) {}
+        // Permission thakleo Android list lukiye rakhle system account picker
+        try {
+            Intent pick = android.accounts.AccountManager.newChooseAccountIntent(
+                    null, null, new String[]{"com.google"}, null, null, null, null);
+            startActivityForResult(pick, REQ_CHOOSE_ACCOUNT);
+        } catch (Exception e) {
+            web.loadUrl(WebViews.CLAUDE_LOGIN);
+        }
+    }
+
+    private void openClaudeWithHint(String email) {
+        String url = WebViews.CLAUDE_LOGIN + "?login_hint="
+                + android.net.Uri.encode(email);
+        web.loadUrl(url);
+        android.widget.Toast.makeText(this,
+                email + " choose kora hoyeche, Continue with Google tap koro",
+                android.widget.Toast.LENGTH_LONG).show();
+    }
+
+    @Override public void onRequestPermissionsResult(int req, String[] perms, int[] results) {
+        super.onRequestPermissionsResult(req, perms, results);
+        if (req == REQ_ACCOUNTS) {
+            if (results.length > 0
+                    && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                openGmailList();
+            } else {
+                web.loadUrl(WebViews.CLAUDE_LOGIN);
+            }
+        }
+    }
+
     @Override public void onBackPressed() {
         if ((leftDrawer != null && leftDrawer.getVisibility() == View.VISIBLE)
                 || (rightDrawer != null && rightDrawer.getVisibility() == View.VISIBLE)) {
@@ -341,6 +413,14 @@ public class AccountActivity extends Activity {
 
     @Override protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
+        if (req == REQ_CHOOSE_ACCOUNT) {
+            String email = (res == RESULT_OK && data != null)
+                    ? data.getStringExtra(android.accounts.AccountManager.KEY_ACCOUNT_NAME)
+                    : null;
+            if (email != null && email.contains("@")) openClaudeWithHint(email);
+            else web.loadUrl(WebViews.CLAUDE_LOGIN);
+            return;
+        }
         WebViews.onFileResult(req, res, data);
     }
 }
