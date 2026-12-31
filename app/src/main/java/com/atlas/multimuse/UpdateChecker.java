@@ -230,7 +230,7 @@ public class UpdateChecker {
             }
             later.setOnClickListener(v -> dialog.dismiss());
             update.setOnClickListener(v -> { dialog.dismiss(); download(act, apkUrl); });
-            dialog.setOnDismissListener(d -> dialogShowing = false);
+            dialog.setOnDismissListener(dlg -> dialogShowing = false);
             dialogShowing = true;
             dialog.show();
             if (dialog.getWindow() != null) {
