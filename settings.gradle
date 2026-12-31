@@ -1,0 +1,2 @@
+rootProject.name = "MultiMuse"
+include ':app'
