@@ -188,6 +188,12 @@ public class MainActivity extends Activity {
         return scroll;
     }
 
+    @Override protected void onResume() {
+        super.onResume();
+        // App background theke khulle onCreate chole na, tai ekhaneo update check
+        UpdateChecker.check(this);
+    }
+
     @Override protected void onPause() {
         super.onPause();
         CookieManager.getInstance().flush();

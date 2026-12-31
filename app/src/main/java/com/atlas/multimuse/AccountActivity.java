@@ -428,6 +428,11 @@ public class AccountActivity extends Activity {
         else super.onBackPressed();
     }
 
+    @Override protected void onResume() {
+        super.onResume();
+        UpdateChecker.check(this);
+    }
+
     @Override protected void onPause() {
         super.onPause();
         CookieManager.getInstance().flush();

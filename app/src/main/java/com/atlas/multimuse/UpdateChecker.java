@@ -21,36 +21,94 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 
 public class UpdateChecker {
-    private static boolean popupShownThisSession = false;
+    // Popup ekbar dekhiye chirokal bondho na: app foreground e ele abar check hobe.
+    // Sudhu duplicate dialog atkate short cooldown + dialog-showing guard.
+    private static volatile boolean checkInFlight = false;
+    private static volatile boolean dialogShowing = false;
+    private static volatile long lastCheckAt = 0;
+    private static volatile long lastPopupAt = 0;
+    private static volatile int lastPopupVersion = -1;
+    private static final long CHECK_THROTTLE_MS = 5000;
+    private static final long POPUP_COOLDOWN_MS = 60000;
     private static final String MANIFEST =
             "https://raw.githubusercontent.com/hamza818483-dotcom/Multi-Manager/main/public/app-update/multi-manager.json";
+    // raw CDN cache stale manifest dile GitHub API diye confirm (cache bypass)
+    private static final String MANIFEST_API =
+            "https://api.github.com/repos/hamza818483-dotcom/Multi-Manager/contents/public/app-update/multi-manager.json?ref=main";
 
     public static void check(Activity act) {
+        long now = System.currentTimeMillis();
+        if (checkInFlight || now - lastCheckAt < CHECK_THROTTLE_MS) return;
+        checkInFlight = true;
+        lastCheckAt = now;
         new Thread(() -> {
             try {
-                HttpURLConnection c = (HttpURLConnection) new URL(MANIFEST + "?t=" + System.currentTimeMillis()).openConnection();
-                c.setConnectTimeout(8000); c.setReadTimeout(8000);
-                BufferedReader r = new BufferedReader(new InputStreamReader(c.getInputStream()));
-                StringBuilder sb = new StringBuilder(); String line;
-                while ((line = r.readLine()) != null) sb.append(line);
-                JSONObject j = new JSONObject(sb.toString());
-                int latest = j.getInt("versionCode");
-                String name = j.optString("versionName", "");
-                String apkUrl = j.getString("apkUrl");
                 PackageInfo pi = act.getPackageManager().getPackageInfo(act.getPackageName(), 0);
                 long current = Build.VERSION.SDK_INT >= 28
                         ? pi.getLongVersionCode() : pi.versionCode;
+                JSONObject j = fetchWithRetry(current);
+                if (j == null) return;
+                int latest = j.getInt("versionCode");
+                String name = j.optString("versionName", "");
+                String apkUrl = j.getString("apkUrl");
                 if (latest > current) {
                     act.runOnUiThread(() -> {
+                        if (act.isFinishing() || act.isDestroyed()) return;
                         showBottomBanner(act, name, apkUrl);
-                        if (!popupShownThisSession) {
-                            popupShownThisSession = true;
-                            showUpdatePopup(act, name, apkUrl);
+                        long t = System.currentTimeMillis();
+                        boolean cooldown = latest == lastPopupVersion
+                                && t - lastPopupAt < POPUP_COOLDOWN_MS;
+                        if (!dialogShowing && !cooldown
+                                && showUpdatePopup(act, name, apkUrl)) {
+                            // flag sudhu popup sotti dekhalei set hobe, fail hole stuck na
+                            lastPopupAt = t;
+                            lastPopupVersion = latest;
                         }
                     });
                 }
-            } catch (Exception ignored) {}
+            } catch (Exception ignored) {
+            } finally {
+                checkInFlight = false;
+            }
         }).start();
+    }
+
+    // 3 bar retry; raw manifest e update na pele API diye stale-cache confirm
+    private static JSONObject fetchWithRetry(long current) {
+        for (int attempt = 0; attempt < 3; attempt++) {
+            try {
+                JSONObject j = fetch(MANIFEST + "?t=" + System.currentTimeMillis(), false);
+                if (j != null && j.getInt("versionCode") > current) return j;
+                JSONObject fresh = fetch(MANIFEST_API, true);
+                if (fresh != null) return fresh;
+                if (j != null) return j;
+            } catch (Exception ignored) {}
+            try { Thread.sleep(attempt == 0 ? 2000 : 5000); }
+            catch (InterruptedException e) { return null; }
+        }
+        return null;
+    }
+
+    private static JSONObject fetch(String url, boolean githubApi) {
+        try {
+            HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+            c.setConnectTimeout(8000); c.setReadTimeout(8000);
+            c.setUseCaches(false);
+            c.setRequestProperty("Cache-Control", "no-cache, no-store");
+            c.setRequestProperty("Pragma", "no-cache");
+            if (githubApi) {
+                c.setRequestProperty("Accept", "application/vnd.github.raw+json");
+                c.setRequestProperty("User-Agent", "MultiManager-UpdateChecker");
+            }
+            if (c.getResponseCode() != 200) return null;
+            BufferedReader r = new BufferedReader(new InputStreamReader(c.getInputStream()));
+            StringBuilder sb = new StringBuilder(); String line;
+            while ((line = r.readLine()) != null) sb.append(line);
+            r.close();
+            return new JSONObject(sb.toString());
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     // Bottom update banner: update na kora porjonto screen er niche theke jabe, dismiss nai
@@ -100,10 +158,11 @@ public class UpdateChecker {
         } catch (Exception ignored) {}
     }
 
-    // Centered update popup: app khulle ekbar, Later dile banner theke jabe
-    private static void showUpdatePopup(Activity act, String name, String apkUrl) {
+    // Centered update popup: app khulle ashbe, Later dile banner theke jabe,
+    // porer bar app khulle abar ashbe (cooldown sudhu duplicate atkay)
+    private static boolean showUpdatePopup(Activity act, String name, String apkUrl) {
         try {
-            if (act.isFinishing()) return;
+            if (act.isFinishing() || act.isDestroyed()) return false;
             float d = act.getResources().getDisplayMetrics().density;
             int pad = Math.round(20 * d);
             android.widget.LinearLayout col = new android.widget.LinearLayout(act);
@@ -171,13 +230,19 @@ public class UpdateChecker {
             }
             later.setOnClickListener(v -> dialog.dismiss());
             update.setOnClickListener(v -> { dialog.dismiss(); download(act, apkUrl); });
+            dialog.setOnDismissListener(d -> dialogShowing = false);
+            dialogShowing = true;
             dialog.show();
             if (dialog.getWindow() != null) {
                 int w = Math.round(act.getResources().getDisplayMetrics().widthPixels * 0.88f);
                 dialog.getWindow().setLayout(w,
                         android.view.ViewGroup.LayoutParams.WRAP_CONTENT);
             }
-        } catch (Exception ignored) {}
+            return true;
+        } catch (Exception e) {
+            dialogShowing = false;
+            return false;
+        }
     }
 
     private static void download(Activity act, String apkUrl) {
