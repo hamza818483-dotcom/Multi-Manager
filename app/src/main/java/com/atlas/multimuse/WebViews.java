@@ -10,7 +10,6 @@ import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebResourceRequest;
-import android.webkit.WebResourceResponse;
 import android.webkit.WebStorage;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -205,14 +204,28 @@ public class WebViews {
                 if (gmail == null) return null;
                 Uri uri = Uri.parse(url);
                 if (!"accounts.google.com".equals(uri.getHost())) return null;
+                // SUDHU prothom OAuth request e hint: password submit,
+                // challenge, callback — egula accounts.google.com ei
+                // hoy, egulate hint/prompt append ba navigation kata
+                // hole password POST hariye sada screen hoye jay
+                // (v2.1.4 bug). OAuth endpoint chara ar kichu na.
+                String path = uri.getPath() == null ? "" : uri.getPath();
+                if (!path.contains("/oauth2/")) return null;
                 // Loop guard: hint already thakle ar append na.
                 if (url.contains("login_hint=")) return null;
-                String sep = url.contains("?") ? "&" : "?";
-                String out = url + sep + "login_hint=" + Uri.encode(gmail);
+                // Fragment (#...) er age append, na hole param hariye jay.
+                String base = url, frag = "";
+                int hash = url.indexOf('#');
+                if (hash >= 0) {
+                    base = url.substring(0, hash);
+                    frag = url.substring(hash);
+                }
+                String sep = base.contains("?") ? "&" : "?";
+                String out = base + sep + "login_hint=" + Uri.encode(gmail);
                 // prompt already thakle ditiyo prompt dile Google
                 // invalid_request diye atke jete pare.
-                if (!url.contains("prompt=")) out += "&prompt=select_account";
-                return out;
+                if (!base.contains("prompt=")) out += "&prompt=select_account";
+                return out + frag;
             }
 
             private boolean hintRedirect(WebView view, String url) {
@@ -234,24 +247,11 @@ public class WebViews {
                 return hintRedirect(view, url);
             }
 
-            // Server redirect (claude.ai -> accounts.google.com) e
-            // shouldOverrideUrlLoading daka hoy na, tai hint pouchato na
-            // ar Google ager session diye first account ei login korto.
-            // Main-frame request intercept kore hint shoho reload kori.
-            @Override
-            public WebResourceResponse shouldInterceptRequest(
-                    WebView view, WebResourceRequest request) {
-                if (request != null && request.isForMainFrame()) {
-                    String hinted = hintedUrl(view,
-                            request.getUrl().toString());
-                    if (hinted != null) {
-                        view.post(() -> view.loadUrl(hinted));
-                        return new WebResourceResponse("text/html", "utf-8",
-                                new java.io.ByteArrayInputStream(new byte[0]));
-                    }
-                }
-                return super.shouldInterceptRequest(view, request);
-            }
+            // shouldInterceptRequest diye main-frame dhora HOY NA:
+            // password submit o main-frame POST accounts.google.com e
+            // jay, intercept kore faka response dile POST hariye
+            // sada screen hoy (v2.1.4 bug). Server redirect er hint
+            // onPageStarted ei dewa hoy, sudhu OAuth request e.
 
             @Override
             public void onPageStarted(WebView view, String url,
@@ -285,6 +285,17 @@ public class WebViews {
                                 "clearInterval(t);els[i].click();return;}}" +
                                 "if(++n>75)clearInterval(t);},400);})();", null), 600);
                     }
+                } else if (path.startsWith("/api/") || path.contains("/auth")) {
+                    // Google theke callback page (majher faka page):
+                    // ekhane popup bondho / success dhora jabe na,
+                    // redirect hoye chat e jawa porjonto wait.
+                    // Blank watchdog: 6s eo chat na ele home reload,
+                    // sada screen e atke thakbe na.
+                    final String cbUrl = url;
+                    view.postDelayed(() -> {
+                        String now = view.getUrl();
+                        if (cbUrl.equals(now)) view.loadUrl(CLAUDE_HOME);
+                    }, 6000);
                 } else {
                     // Login hoye chat/home e geche: choose kora Gmail ei
                     // account er jonno save, pending hint clear.
@@ -304,6 +315,19 @@ public class WebViews {
                         parent.loadUrl(CLAUDE_HOME);
                     } else {
                         view.evaluateJavascript(HOOK_JS, null);
+                        // Sada screen watchdog: chat page load sesh er
+                        // 5s por o body faka thakle ekbar home reload.
+                        final String pageUrl = url;
+                        view.postDelayed(() -> {
+                            if (!pageUrl.equals(view.getUrl())) return;
+                            view.evaluateJavascript(
+                                "(document.body?document.body.innerText.trim().length:0)",
+                                v -> {
+                                    if ("0".equals(v)
+                                            && pageUrl.equals(view.getUrl()))
+                                        view.loadUrl(CLAUDE_HOME);
+                                });
+                        }, 5000);
                     }
                 }
             }
