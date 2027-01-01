@@ -9,8 +9,12 @@ import android.webkit.PermissionRequest;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
+import android.webkit.WebStorage;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import androidx.webkit.Profile;
 import androidx.webkit.ProfileStore;
 import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
@@ -49,12 +53,73 @@ public class WebViews {
     public static ValueCallback<Uri[]> fileCallback;
     public static final int FILE_REQ = 77;
 
-    // Gmail list theke choose kora email. Claude login page e login_hint
-    // dile hariye jay, tai accounts.google.com navigation er somoy
-    // login_hint append kore Google page e email prefilled rakha hoy.
-    public static volatile String pendingGmail;
-    // Login page load hole Continue with Google auto-click hobe kina.
-    public static volatile boolean autoProceedGoogle;
+    // Gmail list theke choose kora email, prottek WebView er jonno alada
+    // (static ekta hole ek account er hint onno account e lege jete pare).
+    // Claude login page e login_hint dile hariye jay, tai
+    // accounts.google.com navigation er somoy login_hint +
+    // prompt=select_account append kora hoy, jate Google ager session
+    // diye chupchap first account e login na kore choose kora
+    // Gmail tai ney.
+    private static final java.util.Map<WebView, String> PENDING_GMAIL =
+            java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
+    private static final java.util.Set<WebView> AUTO_PROCEED =
+            java.util.Collections.synchronizedSet(
+                    java.util.Collections.newSetFromMap(new java.util.WeakHashMap<>()));
+    // WebView -> profile name (session clear/flush er jonno).
+    private static final java.util.Map<WebView, String> PROFILES =
+            java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
+    // WebView -> segment/account (login success e Gmail save er jonno).
+    private static final java.util.Map<WebView, String[]> OWNERS =
+            java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
+    // Popup child WebView -> parent WebView.
+    private static final java.util.Map<WebView, WebView> POPUPS =
+            java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
+
+    public static void setAutoProceed(WebView w) { AUTO_PROCEED.add(w); }
+
+    private static Profile profileOf(WebView w) {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE))
+            return null;
+        String name = PROFILES.get(w);
+        if (name == null) return null;
+        try {
+            return ProfileStore.getInstance().getProfile(name);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    public static void flush(WebView w) {
+        Profile p = profileOf(w);
+        if (p != null) p.getCookieManager().flush();
+        CookieManager.getInstance().flush();
+    }
+
+    /**
+     * Gmail choose er por login shurur age: ei account e age onno Gmail
+     * save thakle (ba kichui save na thakle, ager mixed session thakte
+     * pare) ei account er profile er cookie/storage clear kore fresh
+     * login hobe. Same Gmail hole session e hat dewa hoy na.
+     * Clear sesh hole next chalano hoy.
+     */
+    public static void prepareLogin(Activity act, WebView w, String segment,
+                                    String account, String email, Runnable next) {
+        if (email != null) PENDING_GMAIL.put(w, email);
+        else PENDING_GMAIL.remove(w);
+        if (email == null) { next.run(); return; }
+        String saved = Accounts.savedGmail(act, segment, account);
+        if (email.equals(saved)) { next.run(); return; }
+        Profile p = profileOf(w);
+        CookieManager cm = p != null ? p.getCookieManager()
+                : CookieManager.getInstance();
+        WebStorage ws = p != null ? p.getWebStorage()
+                : WebStorage.getInstance();
+        try { ws.deleteAllData(); } catch (Exception ignored) {}
+        cm.removeAllCookies(ok -> act.runOnUiThread(() -> {
+            cm.flush();
+            next.run();
+        }));
+    }
 
     // Claude page er nijer button auto-click (abar tap lagbe na).
     // __mmProceed=1 thakle JS hook intercept kore na, soja Google e jay.
@@ -95,7 +160,9 @@ public class WebViews {
             String profile = Accounts.profileName(seg, account);
             ProfileStore.getInstance().getOrCreateProfile(profile);
             WebViewCompat.setProfile(w, profile);
+            PROFILES.put(w, profile);
         }
+        OWNERS.put(w, new String[]{seg, account});
         WebSettings s = w.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
@@ -106,6 +173,11 @@ public class WebViews {
         s.setBuiltInZoomControls(true);
         s.setDisplayZoomControls(false);
         s.setMediaPlaybackRequiresUserGesture(false);
+        // Google login popup window e khulte chaile block hoye login
+        // atke jabe, tai popup allow + onCreateWindow e same profile
+        // er child WebView dewa hoy.
+        s.setSupportMultipleWindows(true);
+        s.setJavaScriptCanOpenWindowsAutomatically(true);
         if (Accounts.SEG_CLAUDE.equals(seg)) {
             // Google sign-in embedded WebView te block kore (disallowed_useragent)
             // jodi UA te "; wv" thake. wv token soriye Chrome moto UA dile
@@ -121,21 +193,38 @@ public class WebViews {
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(w, true);
         final boolean claude = Accounts.SEG_CLAUDE.equals(seg);
-        w.setWebViewClient(new WebViewClient() {
-            private boolean hintRedirect(WebView view, String url) {
-                if (!claude || url == null || pendingGmail == null) return false;
+        final WebViewClient client = new WebViewClient() {
+            // Choose kora Gmail Google ke janano: login_hint diye email
+            // prefilled + prompt=select_account diye Google ager session
+            // chupchap reuse na kore choose kora account tai nebe.
+            // Na hole 2nd account eo first account er session diye
+            // login hoye first er chat eshe porto.
+            private String hintedUrl(WebView view, String url) {
+                if (!claude || url == null) return null;
+                String gmail = PENDING_GMAIL.get(view);
+                if (gmail == null) return null;
                 Uri uri = Uri.parse(url);
-                // Loop guard: login_hint already thakle ar append na.
-                if (!"accounts.google.com".equals(uri.getHost())
-                        || url.contains("login_hint=")) return false;
+                if (!"accounts.google.com".equals(uri.getHost())) return null;
+                // Loop guard: hint already thakle ar append na.
+                if (url.contains("login_hint=")) return null;
                 String sep = url.contains("?") ? "&" : "?";
-                view.loadUrl(url + sep + "login_hint=" + Uri.encode(pendingGmail));
+                String out = url + sep + "login_hint=" + Uri.encode(gmail);
+                // prompt already thakle ditiyo prompt dile Google
+                // invalid_request diye atke jete pare.
+                if (!url.contains("prompt=")) out += "&prompt=select_account";
+                return out;
+            }
+
+            private boolean hintRedirect(WebView view, String url) {
+                String hinted = hintedUrl(view, url);
+                if (hinted == null) return false;
+                view.loadUrl(hinted);
                 return true;
             }
 
             @Override
             public boolean shouldOverrideUrlLoading(WebView view,
-                    android.webkit.WebResourceRequest request) {
+                    WebResourceRequest request) {
                 return hintRedirect(view, request.getUrl().toString());
             }
 
@@ -143,6 +232,36 @@ public class WebViews {
             @SuppressWarnings("deprecation")
             public boolean shouldOverrideUrlLoading(WebView view, String url) {
                 return hintRedirect(view, url);
+            }
+
+            // Server redirect (claude.ai -> accounts.google.com) e
+            // shouldOverrideUrlLoading daka hoy na, tai hint pouchato na
+            // ar Google ager session diye first account ei login korto.
+            // Main-frame request intercept kore hint shoho reload kori.
+            @Override
+            public WebResourceResponse shouldInterceptRequest(
+                    WebView view, WebResourceRequest request) {
+                if (request != null && request.isForMainFrame()) {
+                    String hinted = hintedUrl(view,
+                            request.getUrl().toString());
+                    if (hinted != null) {
+                        view.post(() -> view.loadUrl(hinted));
+                        return new WebResourceResponse("text/html", "utf-8",
+                                new java.io.ByteArrayInputStream(new byte[0]));
+                    }
+                }
+                return super.shouldInterceptRequest(view, request);
+            }
+
+            @Override
+            public void onPageStarted(WebView view, String url,
+                                      android.graphics.Bitmap favicon) {
+                super.onPageStarted(view, url, favicon);
+                String hinted = hintedUrl(view, url);
+                if (hinted != null) {
+                    view.stopLoading();
+                    view.loadUrl(hinted);
+                }
             }
 
             @Override
@@ -154,9 +273,9 @@ public class WebViews {
                 String path = uri.getPath() == null ? "" : uri.getPath();
                 if (path.contains("/login")) {
                     view.evaluateJavascript(HOOK_JS, null);
-                    if (autoProceedGoogle) {
-                        autoProceedGoogle = false;
-                        // Button render hote ektu somoy lagte pare, retry shoho.
+                    if (AUTO_PROCEED.remove(view)) {
+                        // Button render hote somoy lagte pare (slow net),
+                        // 30s porjonto retry, na hole login atke thake.
                         view.postDelayed(() -> view.evaluateJavascript(
                                 "(function(){var n=0;var t=setInterval(function(){" +
                                 "window.__mmProceed=1;" +
@@ -164,16 +283,82 @@ public class WebViews {
                                 "for(var i=0;i<els.length;i++){" +
                                 "if((els[i].textContent||'').indexOf('Continue with Google')>=0){" +
                                 "clearInterval(t);els[i].click();return;}}" +
-                                "if(++n>25)clearInterval(t);},400);})();", null), 600);
+                                "if(++n>75)clearInterval(t);},400);})();", null), 600);
                     }
                 } else {
-                    // Login hoye chat/home e geche: pending hint clear.
-                    pendingGmail = null;
-                    view.evaluateJavascript(HOOK_JS, null);
+                    // Login hoye chat/home e geche: choose kora Gmail ei
+                    // account er jonno save, pending hint clear.
+                    String gmail = PENDING_GMAIL.remove(view);
+                    String[] owner = OWNERS.get(view);
+                    if (gmail != null && owner != null)
+                        Accounts.saveGmail(act, owner[0], owner[1], gmail);
+                    flush(view);
+                    WebView parent = POPUPS.remove(view);
+                    if (parent != null) {
+                        // Popup e login sesh: popup bondho, main WebView
+                        // chat e reload (session same profile ei ache).
+                        if (view.getParent() instanceof android.view.ViewGroup)
+                            ((android.view.ViewGroup) view.getParent())
+                                    .removeView(view);
+                        view.destroy();
+                        parent.loadUrl(CLAUDE_HOME);
+                    } else {
+                        view.evaluateJavascript(HOOK_JS, null);
+                    }
                 }
             }
-        });
+        };
+        w.setWebViewClient(client);
         w.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onCreateWindow(WebView view, boolean isDialog,
+                    boolean isUserGesture, android.os.Message resultMsg) {
+                // Google login popup: same profile er child WebView,
+                // na hole popup block hoye login atke thakto.
+                WebView child = new WebView(act);
+                String profile = PROFILES.get(view);
+                if (profile != null && WebViewFeature.isFeatureSupported(
+                        WebViewFeature.MULTI_PROFILE)) {
+                    WebViewCompat.setProfile(child, profile);
+                    PROFILES.put(child, profile);
+                }
+                String gmail = PENDING_GMAIL.get(view);
+                if (gmail != null) PENDING_GMAIL.put(child, gmail);
+                String[] owner = OWNERS.get(view);
+                if (owner != null) OWNERS.put(child, owner);
+                POPUPS.put(child, view);
+                WebSettings cs = child.getSettings();
+                cs.setJavaScriptEnabled(true);
+                cs.setDomStorageEnabled(true);
+                cs.setDatabaseEnabled(true);
+                cs.setSupportMultipleWindows(true);
+                cs.setJavaScriptCanOpenWindowsAutomatically(true);
+                String ua = view.getSettings().getUserAgentString();
+                if (ua != null) cs.setUserAgentString(ua);
+                CookieManager.getInstance()
+                        .setAcceptThirdPartyCookies(child, true);
+                child.setWebViewClient(client);
+                child.setWebChromeClient(new WebChromeClient() {
+                    @Override public void onCloseWindow(WebView win) {
+                        POPUPS.remove(win);
+                        if (win.getParent() instanceof android.view.ViewGroup)
+                            ((android.view.ViewGroup) win.getParent())
+                                    .removeView(win);
+                        win.destroy();
+                        view.loadUrl(home(seg));
+                    }
+                });
+                android.view.ViewGroup root = (android.view.ViewGroup)
+                        act.getWindow().getDecorView();
+                root.addView(child, new android.view.ViewGroup.LayoutParams(
+                        android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                        android.view.ViewGroup.LayoutParams.MATCH_PARENT));
+                WebView.WebViewTransport transport =
+                        (WebView.WebViewTransport) resultMsg.obj;
+                transport.setWebView(child);
+                resultMsg.sendToTarget();
+                return true;
+            }
             @Override
             public void onPermissionRequest(PermissionRequest request) {
                 act.runOnUiThread(() -> request.grant(request.getResources()));

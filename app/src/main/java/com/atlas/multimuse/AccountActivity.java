@@ -386,14 +386,14 @@ public class AccountActivity extends Activity {
     }
 
     private void proceedToGoogle(String email) {
-        WebViews.pendingGmail = email;
-        web.evaluateJavascript(WebViews.PROCEED_JS, value -> {
-            if (value == null || !value.contains("clicked")) {
-                // Login page e nai / button ekhono render hoy nai:
-                // login page khulle WebViews nije auto-click korbe.
-                WebViews.autoProceedGoogle = true;
-                web.loadUrl(WebViews.CLAUDE_LOGIN);
-            }
+        // Ager mixed/stale session thakle clear kore fresh login page
+        // theke shuru: purano page er state diye click korle login
+        // majhpothe atke jete pare (2nd account e emontai hochhilo).
+        // Fresh login page load hole Continue with Google auto-click
+        // hobe, abar tap lagbe na.
+        WebViews.prepareLogin(this, web, segment, account, email, () -> {
+            WebViews.setAutoProceed(web);
+            web.loadUrl(WebViews.CLAUDE_LOGIN);
         });
     }
 
@@ -435,6 +435,7 @@ public class AccountActivity extends Activity {
 
     @Override protected void onPause() {
         super.onPause();
+        if (web != null) WebViews.flush(web);
         CookieManager.getInstance().flush();
     }
 

@@ -53,6 +53,20 @@ public class Accounts {
                 .putString(key(seg), a.toString()).apply();
     }
 
+    // Prottek account e sesh choose kora Gmail mone rakha hoy, jate
+    // onno Gmail choose korle ager (mixed) session clear kore fresh
+    // login hoy, first account er chat eshe na pore.
+    public static String savedGmail(Context c, String seg, String account) {
+        return c.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+                .getString("gmail_" + normSegment(seg) + "_" + account, null);
+    }
+
+    public static void saveGmail(Context c, String seg, String account, String email) {
+        if (email == null) return;
+        c.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit()
+                .putString("gmail_" + normSegment(seg) + "_" + account, email).apply();
+    }
+
     public static String profileName(String account) {
         return profileName(SEG_MUSE, account);
     }
