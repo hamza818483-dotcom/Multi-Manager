@@ -67,6 +67,19 @@ public class Accounts {
                 .putString("gmail_" + normSegment(seg) + "_" + account, email).apply();
     }
 
+    public static void moveGmail(Context c, String seg, String oldName, String newName) {
+        String g = savedGmail(c, seg, oldName);
+        SharedPreferences.Editor e = c.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit()
+                .remove("gmail_" + normSegment(seg) + "_" + oldName);
+        if (g != null) e.putString("gmail_" + normSegment(seg) + "_" + newName, g);
+        e.apply();
+    }
+
+    public static void clearGmail(Context c, String seg, String account) {
+        c.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit()
+                .remove("gmail_" + normSegment(seg) + "_" + account).apply();
+    }
+
     public static String profileName(String account) {
         return profileName(SEG_MUSE, account);
     }

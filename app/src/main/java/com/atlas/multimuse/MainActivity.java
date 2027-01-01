@@ -114,7 +114,9 @@ public class MainActivity extends Activity {
 
         for (String name : Accounts.load(this)) {
             Button btn = new Button(this);
-            btn.setText(name);
+            String gmailTag = Accounts.savedGmail(this,
+                    name.startsWith("Claude") ? Accounts.SEG_CLAUDE : Accounts.SEG_MUSE, name);
+            btn.setText(gmailTag == null ? name : name + "\n" + gmailTag);
             btn.setTextSize(16);
             btn.setTypeface(Typeface.DEFAULT_BOLD);
             btn.setTextColor(Color.parseColor("#0F172A"));
@@ -146,7 +148,9 @@ public class MainActivity extends Activity {
         col.addView(claudeTitle);
         for (String name : Accounts.load(this, Accounts.SEG_CLAUDE)) {
             Button btn = new Button(this);
-            btn.setText(name);
+            String gmailTag = Accounts.savedGmail(this,
+                    name.startsWith("Claude") ? Accounts.SEG_CLAUDE : Accounts.SEG_MUSE, name);
+            btn.setText(gmailTag == null ? name : name + "\n" + gmailTag);
             btn.setTextSize(16);
             btn.setTypeface(Typeface.DEFAULT_BOLD);
             btn.setTextColor(Color.parseColor("#0F172A"));
@@ -224,6 +228,17 @@ public class MainActivity extends Activity {
             return a.toString();
         }
 
+        @JavascriptInterface public String getAccountTags(String segment) {
+            org.json.JSONObject o = new org.json.JSONObject();
+            try {
+                for (String name : Accounts.load(MainActivity.this, segment)) {
+                    String g = Accounts.savedGmail(MainActivity.this, segment, name);
+                    if (g != null) o.put(name, g);
+                }
+            } catch (Exception ignored) {}
+            return o.toString();
+        }
+
         @JavascriptInterface public void openAccountFor(String segment, String name) {
             runOnUiThread(() -> {
                 Intent i = new Intent(MainActivity.this, AccountActivity.class);
@@ -249,6 +264,7 @@ public class MainActivity extends Activity {
             if (idx >= 0 && !n.isEmpty() && !list.contains(n)) {
                 list.set(idx, n);
                 Accounts.save(MainActivity.this, segment, list);
+                Accounts.moveGmail(MainActivity.this, segment, oldName, n);
             }
         }
 
@@ -256,6 +272,7 @@ public class MainActivity extends Activity {
             List<String> list = Accounts.load(MainActivity.this, segment);
             if (list.size() > 1 && list.remove(name)) {
                 Accounts.save(MainActivity.this, segment, list);
+                Accounts.clearGmail(MainActivity.this, segment, name);
             }
         }
 

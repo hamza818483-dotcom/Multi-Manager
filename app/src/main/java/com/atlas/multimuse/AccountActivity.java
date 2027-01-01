@@ -240,7 +240,9 @@ public class AccountActivity extends Activity {
         list.setOrientation(LinearLayout.VERTICAL);
         for (final String acc : Accounts.load(this, segment)) {
             boolean active = acc.equals(account);
-            Button btn = menuBtn((active ? "●  " : "○  ") + acc, false, active);
+            String tag = Accounts.savedGmail(this, segment, acc);
+            Button btn = menuBtn((active ? "●  " : "○  ") + acc
+                    + (tag == null ? "" : "\n     " + tag), false, active);
             btn.setOnClickListener(v -> {
                 if (acc.equals(account)) { closeDrawers(); return; }
                 Intent i = new Intent(this, AccountActivity.class);
@@ -386,6 +388,9 @@ public class AccountActivity extends Activity {
     }
 
     private void proceedToGoogle(String email) {
+        // Choose kora Gmail sathe sathe save: account list e tag
+        // dekhabe, login code pending thakleo.
+        if (email != null) Accounts.saveGmail(this, segment, account, email);
         // Ager mixed/stale session thakle clear kore fresh login page
         // theke shuru: purano page er state diye click korle login
         // majhpothe atke jete pare (2nd account e emontai hochhilo).

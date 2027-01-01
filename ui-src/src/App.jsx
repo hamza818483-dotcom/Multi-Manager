@@ -5,6 +5,14 @@ const bridge = () => window.Android || null
 const mock = ['Muse-01', 'Muse-02', 'Muse-03', 'Muse-04', 'Muse-05']
 const mockClaude = ['Claude-01', 'Claude-02']
 
+function loadTags(segment = 'muse') {
+  try {
+    const b = bridge()
+    if (b?.getAccountTags) return JSON.parse(b.getAccountTags(segment))
+  } catch (e) { /* ignore */ }
+  return {}
+}
+
 function loadAccounts(segment = 'muse') {
   try {
     const b = bridge()
@@ -55,7 +63,7 @@ function StatCard({ label, value, delay }) {
   )
 }
 
-function AccountCard({ name, index, delay, onOpen, onMenu }) {
+function AccountCard({ name, gmail, index, delay, onOpen, onMenu }) {
   const num = (name.match(/(\d+)\s*$/) || [])[1] || String(index + 1)
   const color = AVATAR_COLORS[index % AVATAR_COLORS.length]
   return (
@@ -81,6 +89,11 @@ function AccountCard({ name, index, delay, onOpen, onMenu }) {
       </div>
       <div className="min-w-0">
         <div className="text-[16px] font-bold tracking-tight truncate">{name}</div>
+        {gmail ? (
+          <div className="mt-1.5 max-w-full">
+            <span className="inline-block max-w-full truncate align-middle rounded-full bg-[#EEF1FF] px-2.5 py-1 text-[11px] font-semibold text-[#3B5BFF]">{gmail}</span>
+          </div>
+        ) : null}
         <div className="mt-1 flex items-center gap-1.5 text-[12px] font-medium text-muted-foreground whitespace-nowrap overflow-hidden">
           <span className="w-2 h-2 rounded-full bg-success shrink-0" />
           <span className="truncate">Session saved</span>
@@ -110,14 +123,15 @@ const inputCls = 'h-12 w-full rounded-xl border border-border bg-card px-4 text-
 export default function App() {
   const [segment, setSegment] = useState('muse')
   const [accounts, setAccounts] = useState(() => loadAccounts('muse'))
+  const [tags, setTags] = useState(() => loadTags('muse'))
   const [query, setQuery] = useState('')
   const [ram, setRam] = useState('—')
   const [version, setVersion] = useState('')
   const [sheet, setSheet] = useState(null) // {type:'add'|'menu'|'rename'|'delete', name?}
   const [input, setInput] = useState('')
 
-  const refresh = (seg = segment) => setAccounts(loadAccounts(seg))
-  const switchSegment = (seg) => { setSegment(seg); setQuery(''); setAccounts(loadAccounts(seg)) }
+  const refresh = (seg = segment) => { setAccounts(loadAccounts(seg)); setTags(loadTags(seg)) }
+  const switchSegment = (seg) => { setSegment(seg); setQuery(''); setAccounts(loadAccounts(seg)); setTags(loadTags(seg)) }
 
   useEffect(() => {
     const tick = () => {
@@ -135,8 +149,9 @@ export default function App() {
   }, [])
 
   const shown = useMemo(
-    () => accounts.filter((a) => a.toLowerCase().includes(query.trim().toLowerCase())),
-    [accounts, query],
+    () => accounts.filter((a) => a.toLowerCase().includes(query.trim().toLowerCase())
+      || (tags[a] || '').toLowerCase().includes(query.trim().toLowerCase())),
+    [accounts, query, tags],
   )
 
   const open = (name) => { const b = bridge(); if (b?.openAccountFor) b.openAccountFor(segment, name); else b?.openAccount?.(name) }
@@ -211,7 +226,7 @@ export default function App() {
         ) : (
           <div className="grid grid-cols-2 gap-2.5">
             {shown.map((name, i) => (
-              <AccountCard key={name} name={name} index={accounts.indexOf(name)}
+              <AccountCard key={name} name={name} gmail={tags[name]} index={accounts.indexOf(name)}
                 delay={160 + i * 50} onOpen={open}
                 onMenu={(n) => setSheet({ type: 'menu', name: n })} />
             ))}

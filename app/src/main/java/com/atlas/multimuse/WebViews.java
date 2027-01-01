@@ -107,7 +107,10 @@ public class WebViews {
         else PENDING_GMAIL.remove(w);
         if (email == null) { next.run(); return; }
         String saved = Accounts.savedGmail(act, segment, account);
-        if (email.equals(saved)) { next.run(); return; }
+        // Prothombar (saved nai) clear na: cookie/storage clear korle
+        // Claude/Google notun device mone kore email verification
+        // code chaite pare. Clear sudhu age onno Gmail save thakle.
+        if (saved == null || email.equals(saved)) { next.run(); return; }
         Profile p = profileOf(w);
         CookieManager cm = p != null ? p.getCookieManager()
                 : CookieManager.getInstance();
@@ -185,7 +188,7 @@ public class WebViews {
             // cookie Chrome e theke jeto, app e login asto na).
             String ua = s.getUserAgentString();
             if (ua != null) {
-                ua = ua.replace("; wv", "");
+                ua = ua.replace("; wv", "").replace("Version/4.0 ", "");
                 s.setUserAgentString(ua);
             }
         }
@@ -224,7 +227,10 @@ public class WebViews {
                 String out = base + sep + "login_hint=" + Uri.encode(gmail);
                 // prompt already thakle ditiyo prompt dile Google
                 // invalid_request diye atke jete pare.
-                if (!base.contains("prompt=")) out += "&prompt=select_account";
+                // prompt=select_account dewa hoy na: jor kore abar
+                // account choose/password chaile Claude email code
+                // verification trigger korte pare. login_hint ei
+                // choose kora Gmail tai ashe.
                 return out + frag;
             }
 
